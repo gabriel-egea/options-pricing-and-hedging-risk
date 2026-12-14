@@ -8,9 +8,13 @@ Checks:
   - the first-order gamma P&L approximation tracks the exact simulated
     P&L closely (high correlation, ~zero mean bias)
   - hedge P&L variance decreases as rebalancing frequency increases, but
-    plateaus rather than vanishing (residual variance is realized-variance
-    risk, not discretization error, and is not removed by rebalancing
-    more often on a single path)
+    plateaus when realized vol differs from hedge vol: the vol mismatch is
+    weighted by the dollar gamma accumulated along each path, which varies
+    from path to path and does not shrink with N
+  - the plateau disappears when realized vol equals hedge vol: std(P&L)
+    then falls like 1/sqrt(N)
+  - with a continuous dividend yield q, a correctly hedged option still has
+    a mean P&L of zero when realized vol equals hedge vol
 """
 import numpy as np
 import pytest
@@ -61,9 +65,6 @@ def test_variance_decreases_with_rebalancing_frequency():
 
 
 def test_variance_plateaus_rather_than_vanishing():
-    # going from weekly to daily rebalancing should shrink std noticeably;
-    # going from daily to 4x-daily should barely move it, because the
-    # residual is realized-variance risk, not a discretization artifact
     std_weekly = simulate_hedge_pnl_distribution(
         S0, K, T, r, 0.20, sigma_hedge, n_steps=52, n_paths=1500, seed=3).std()
     std_daily = simulate_hedge_pnl_distribution(
@@ -74,6 +75,24 @@ def test_variance_plateaus_rather_than_vanishing():
     big_gain = std_weekly - std_daily
     small_gain = std_daily - std_intraday
     assert small_gain < 0.5 * big_gain
+
+
+def test_plateau_comes_from_vol_mismatch():
+    ratios = {}
+    for sigma_real in (0.20, 0.25):
+        std_daily = simulate_hedge_pnl_distribution(
+            S0, K, T, r, sigma_real, sigma_hedge, n_steps=252, n_paths=2000, seed=4).std()
+        std_fine = simulate_hedge_pnl_distribution(
+            S0, K, T, r, sigma_real, sigma_hedge, n_steps=2016, n_paths=2000, seed=4).std()
+        ratios[sigma_real] = std_fine / std_daily
+    assert ratios[0.25] < 0.5
+    assert ratios[0.20] > 0.75
+
+
+def test_dividend_yield_is_hedged_correctly():
+    pnls = simulate_hedge_pnl_distribution(S0, K, T, r, sigma_hedge, sigma_hedge,
+                                            n_steps=1000, n_paths=2000, seed=5, q=0.03)
+    assert abs(pnls.mean()) < 0.05
 
 
 def test_invalid_option_type_raises():
