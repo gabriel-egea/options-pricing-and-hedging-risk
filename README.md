@@ -37,13 +37,14 @@ tell you: the residual risk of hedging it in a discrete, imperfect world.
 ## Project structure
 
 ```
-options-pricing-engine/
+options-pricing-and-hedging-risk/
 ├── src/options_pricing/     # the library itself
 │   ├── black_scholes.py
 │   ├── binomial.py
 │   ├── monte_carlo.py
 │   ├── exotics.py
-│   └── implied_vol.py
+│   ├── implied_vol.py
+│   └── hedging.py
 ├── examples/                 # runnable scripts that demo & validate each module
 ├── tests/                    # pytest unit tests
 ├── assets/                   # generated plots
@@ -130,9 +131,9 @@ prices it's inverting.
 pytest tests/ -v
 ```
 
-20 tests covering put-call parity, Greeks vs. finite-difference derivatives,
+28 tests covering put-call parity, Greeks vs. finite-difference derivatives,
 binomial/MC convergence to Black-Scholes, and the exotic-option consistency
-checks described above.
+checks described above, and the hedging P&L results below.
 
 ## Beyond pricing: what does delta-hedging actually cost?
 
@@ -159,38 +160,51 @@ approximation `-0.5·Γ·S²·(σ²_realized − σ²_hedge)·dt` (correlation
 **0.997** between the exact simulated P&L and this approximation across
 300 independent paths, see `tests/test_hedging.py`).
 
-**2. Rebalancing more often reduces risk — but hits a floor, it doesn't
-vanish.** With realized vol = 20% against a 25% hedge vol:
+**2. Rebalancing more often reduces risk, but only down to a floor, and
+that floor comes from the vol mismatch.** Hedge vol is 25%, 5000 paths:
 
-| Rebalances/year | std(P&L) |
-|---|---|
-| 12 (monthly) | 2.07 |
-| 52 (weekly) | 1.15 |
-| 252 (daily) | 0.80 |
-| 1000 (~hourly) | 0.71 |
+| Rebalances/year | std(P&L), realized 20% | std(P&L), realized 25% |
+|---|---|---|
+| 12 (monthly) | 2.07 | 2.45 |
+| 52 (weekly) | 1.15 | 1.17 |
+| 252 (daily) | 0.80 | 0.55 |
+| 1000 (~hourly) | 0.71 | 0.28 |
+| 4000 | 0.68 | 0.14 |
 
-Going from monthly to weekly hedging cuts std by **0.91**; going from
-daily to hourly only cuts it by **0.09**. The naive expectation is that
-hedging more often always shrinks risk toward zero (pure 1/√N
-discretization error). It doesn't, past a point — because part of the
-residual isn't a discretization artifact at all, it's the variance of
-*realized volatility itself* over the one path you happen to draw, which
-no amount of rebalancing frequency removes on a single trade. That
-residual is diversified across many independent option positions, not by
-hedging faster on one of them — which is precisely why options desks
-think in terms of vega/gamma limits across a whole book, not per trade.
+Over each rebalancing step, the hedged short option earns
+`0.5·Γ·S²·(σ²_hedge·dt − R²)`, where `R` is the stock return over the step.
+Writing `R² = σ²_realized·dt + noise` splits the total P&L into two terms:
+
+- **Discretization noise.** Its standard deviation shrinks like 1/√N. When
+  realized vol equals hedge vol, this is the only term left, and the right
+  column falls by a factor of about 2 every time N is multiplied by 4.
+- **Vol mismatch weighted by dollar gamma**,
+  `0.5·(σ²_hedge − σ²_realized)·∫ e^{r(T−t)}·Γ·S²·dt`. Its sign is known in
+  advance, but its size depends on how long the spot stays near the strike,
+  where gamma is concentrated. That changes from one path to the next and
+  does not depend on N, so the left column levels off near 0.68.
+
+Rebalancing faster removes the first term, never the second. The second is
+diversified across many option positions with different strikes and
+maturities, which is why options desks manage gamma and vega limits across
+a whole book rather than per trade. The test `test_plateau_comes_from_vol_mismatch`
+checks both behaviours.
 
 Run it yourself: `python examples/demo_hedging_pnl.py`
 
+## Limitations
 
-
-- Barrier options are monitored only at discrete simulation steps, which
-  introduces a small (downward, for knock-outs) discretization bias versus
-  continuous monitoring — a known artifact of this method, not a bug.
+- Barrier options are monitored only at discrete simulation steps. Paths
+  that cross the barrier between two steps are missed, so knock-out prices
+  are biased upward (and knock-in prices downward) versus continuous
+  monitoring. The bias shrinks like √dt; no continuity correction is
+  applied yet.
 - The implied volatility solver assumes European Black-Scholes dynamics; it
   will not correctly invert American option prices or prices generated
   under a different model (e.g. local/stochastic vol).
 - No transaction costs, bid-ask spread, or discrete dividends are modeled.
+  A continuous dividend yield `q` is supported everywhere, including the
+  hedging simulation.
 
 ## License
 
